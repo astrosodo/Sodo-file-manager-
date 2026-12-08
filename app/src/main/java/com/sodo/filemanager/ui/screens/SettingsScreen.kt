@@ -19,9 +19,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -35,6 +37,9 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -49,6 +54,7 @@ import com.sodo.filemanager.ui.theme.SeedColors
 @Composable
 fun SettingsScreen(vm: FileManagerViewModel) {
     val prefs by vm.prefs.collectAsState()
+    var rootDialog by remember { mutableStateOf(false) }
 
     Scaffold(
         topBar = {
@@ -99,6 +105,19 @@ fun SettingsScreen(vm: FileManagerViewModel) {
                 )
             }
 
+            FilterChip(
+                selected = prefs.seedColor == 0L,
+                onClick = { vm.setSeedColor(0L) },
+                label = { Text("Material You (ديناميكي)") },
+                leadingIcon = { Icon(Icons.Default.AutoAwesome, null) },
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Text(
+                text = "يتوفر على أندرويد 12+ ويأخذ ألوان خلفية النظام",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(
                     imageVector = Icons.Default.Palette,
@@ -140,6 +159,21 @@ fun SettingsScreen(vm: FileManagerViewModel) {
 
             HorizontalDivider()
 
+            SwitchRow(
+                title = "وضع الروت (اختياري)",
+                subtitle = when {
+                    vm.rootGranted -> "ممنوح — يمكن تصفح ملفات النظام المحمية"
+                    prefs.rootEnabled -> "بانتظار منح الصلاحية من مدير Superuser"
+                    else -> "لمنح الوصول إلى /data و /system وجميع الملفات"
+                },
+                checked = prefs.rootEnabled,
+                onCheckedChange = { checked ->
+                    if (checked) rootDialog = true else vm.setRootEnabled(false)
+                },
+            )
+
+            HorizontalDivider()
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -159,13 +193,37 @@ fun SettingsScreen(vm: FileManagerViewModel) {
 
             Spacer(Modifier.height(8.dp))
             Text(
-                text = "مدير ملفات سودو — الإصدار 1.0",
+                text = "Sodo File Manager — الإصدار 1.1.0",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.outline,
                 textAlign = TextAlign.Center,
                 modifier = Modifier.fillMaxWidth(),
             )
         }
+    }
+
+    if (rootDialog) {
+        AlertDialog(
+            onDismissRequest = { rootDialog = false },
+            title = { Text("تفعيل وضع الروت") },
+            text = {
+                Text(
+                    "سيطلب التطبيق صلاحية Superuser من مدير الروت (مثل Magisk). " +
+                        "تُستخدم فقط لتصفح وتعديل ملفات النظام المحمية، ويمكنك تعطيلها في أي وقت."
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    rootDialog = false
+                    vm.setRootEnabled(true)
+                }) {
+                    Text("متابعة")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { rootDialog = false }) { Text("إلغاء") }
+            },
+        )
     }
 }
 

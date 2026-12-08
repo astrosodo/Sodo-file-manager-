@@ -29,7 +29,8 @@ class SettingsRepository(context: Context) {
             sortKey = sortKey,
             sortAsc = prefs.getBoolean("sortAsc", true),
             darkTheme = dark,
-            seedColor = prefs.getLong("seedColor", 0xFF6750A4L),
+            seedColor = prefs.getLong("seedColor", 0L),
+            rootEnabled = prefs.getBoolean("rootEnabled", false),
         )
     }
 
@@ -47,6 +48,7 @@ class SettingsRepository(context: Context) {
                 true -> 2
             })
             .putLong("seedColor", next.seedColor)
+            .putBoolean("rootEnabled", next.rootEnabled)
             .apply()
     }
 }

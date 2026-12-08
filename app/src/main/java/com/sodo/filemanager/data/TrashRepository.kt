@@ -8,7 +8,8 @@ import java.io.IOException
 
 /**
  * سلة محذوفات بسيطة: تُنقل العناصر إلى مجلد خاص بالتطبيق مع فهرس JSON
- * يحفظ المسار الأصلي حتى يمكن الاسترجاع.
+ * يحفظ المسار الأصلي حتى يمكن الاسترجاع. تعمل مع ملفات النظام عبر الروت
+ * عند توفره.
  */
 class TrashRepository(context: Context) {
 
@@ -22,15 +23,19 @@ class TrashRepository(context: Context) {
 
     fun entries(): List<TrashEntry> = synchronized(lock) { readIndex() }
 
-    fun put(file: File): TrashEntry = synchronized(lock) {
+    fun put(file: File, isDirectoryHint: Boolean? = null): TrashEntry = synchronized(lock) {
         root.mkdirs()
         val stored = FileOps.uniqueChild(root, file.name)
-        FileOps.moveTo(file, stored)
+
+        val moved = runCatching { FileOps.moveTo(file, stored) }.isSuccess ||
+            (RootShell.isGranted() && RootShell.move(file.path, stored.path))
+        if (!moved) throw IOException("تعذر نقل العنصر إلى السلة")
+
         val entry = TrashEntry(
             storedName = stored.name,
             originalPath = file.absolutePath,
             deletedAt = System.currentTimeMillis(),
-            isDirectory = file.isDirectory,
+            isDirectory = isDirectoryHint ?: file.isDirectory,
         )
         val list = readIndex().toMutableList()
         list.add(0, entry)
@@ -43,20 +48,46 @@ class TrashRepository(context: Context) {
         if (!stored.exists()) throw IOException("العنصر غير موجود في السلة")
         val original = File(entry.originalPath)
         val parent = original.parentFile ?: throw IOException("مسار غير صالح")
-        parent.mkdirs()
-        val dest = FileOps.uniqueChild(parent, original.name)
-        FileOps.moveTo(stored, dest)
+        if (!parent.exists()) RootShell.mkdir(parent.path)
+        val dest = uniqueDestination(parent, original.name)
+
+        val restored = runCatching { FileOps.moveTo(stored, dest) }.isSuccess ||
+            (RootShell.isGranted() && RootShell.move(stored.path, dest.path))
+        if (!restored) throw IOException("تعذر الاسترجاع")
+
         writeIndex(readIndex().filter { it.storedName != entry.storedName })
         dest
     }
 
+    private fun uniqueDestination(parent: File, name: String): File {
+        if (parent.canRead()) return FileOps.uniqueChild(parent, name)
+
+        var candidate = File(parent, name)
+        if (!RootShell.exists(candidate.path)) return candidate
+        val base = name.substringBeforeLast('.', name)
+        val ext = name.substringAfterLast('.', "")
+        var i = 1
+        while (true) {
+            val newName = if (ext.isEmpty()) "$base ($i)" else "$base ($i).$ext"
+            candidate = File(parent, newName)
+            if (!RootShell.exists(candidate.path)) return candidate
+            i++
+        }
+    }
+
     fun removePermanently(entry: TrashEntry) = synchronized(lock) {
-        FileOps.deleteRecursive(File(root, entry.storedName))
+        val stored = File(root, entry.storedName)
+        FileOps.deleteRecursive(stored)
+        if (stored.exists() && RootShell.isGranted()) RootShell.delete(stored.path)
         writeIndex(readIndex().filter { it.storedName != entry.storedName })
     }
 
     fun clear() = synchronized(lock) {
-        readIndex().forEach { FileOps.deleteRecursive(File(root, it.storedName)) }
+        readIndex().forEach { entry ->
+            val stored = File(root, entry.storedName)
+            FileOps.deleteRecursive(stored)
+            if (stored.exists() && RootShell.isGranted()) RootShell.delete(stored.path)
+        }
         writeIndex(emptyList())
     }
 

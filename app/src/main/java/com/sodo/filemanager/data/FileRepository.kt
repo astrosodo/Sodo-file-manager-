@@ -15,8 +15,39 @@ class FileRepository {
         isHidden = file.isHidden || file.name.startsWith("."),
     )
 
-    fun list(dir: File, showHidden: Boolean, sortKey: SortKey, asc: Boolean): List<FileItem> {
-        val files = dir.listFiles() ?: return emptyList()
+    /**
+     * يسرد المجلد. إن فشل الوصول العادي ولم يكن وضع الروت مفعّلًا
+     * فستعود القائمة فارغة. مع الروت تُقرأ العناصر المحمية عبر su.
+     */
+    fun list(
+        dir: File,
+        showHidden: Boolean,
+        sortKey: SortKey,
+        asc: Boolean,
+        useRoot: Boolean = false,
+    ): List<FileItem> {
+        val files = dir.listFiles()
+        val useSu = useRoot && RootShell.isGranted()
+        val items: List<FileItem> = when {
+            files != null && (files.isNotEmpty() || !useSu) -> files.map { toItem(it) }
+            useSu -> RootShell.list(dir)?.map { entry ->
+                FileItem(
+                    file = File(dir, entry.name),
+                    name = entry.name,
+                    isDirectory = entry.isDirectory,
+                    size = entry.size,
+                    lastModified = entry.modified,
+                    isHidden = entry.name.startsWith("."),
+                )
+            }.orEmpty()
+
+            else -> emptyList()
+        }
+
+        return sort(items.filter { showHidden || !it.isHidden }, sortKey, asc)
+    }
+
+    private fun sort(items: List<FileItem>, sortKey: SortKey, asc: Boolean): List<FileItem> {
         val comparator = when (sortKey) {
             SortKey.NAME -> compareBy<FileItem> { it.name.lowercase() }
             SortKey.SIZE -> compareBy<FileItem> { it.size }
@@ -24,11 +55,9 @@ class FileRepository {
             SortKey.TYPE -> compareBy<FileItem> { it.extension }.thenBy { it.name.lowercase() }
         }
         val ordered = if (asc) comparator else comparator.reversed()
-        return files.asSequence()
-            .filter { showHidden || !(it.isHidden || it.name.startsWith(".")) }
-            .map { toItem(it) }
-            .sortedWith(compareByDescending<FileItem> { it.isDirectory }.then(ordered))
-            .toList()
+        return items.sortedWith(
+            compareByDescending<FileItem> { it.isDirectory }.then(ordered)
+        )
     }
 
     fun createFolder(parent: File, name: String): File {

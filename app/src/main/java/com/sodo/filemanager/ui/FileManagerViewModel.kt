@@ -12,6 +12,7 @@ import com.sodo.filemanager.data.ClipMode
 import com.sodo.filemanager.data.FileItem
 import com.sodo.filemanager.data.FileOps
 import com.sodo.filemanager.data.FileRepository
+import com.sodo.filemanager.data.RootShell
 import com.sodo.filemanager.data.Screen
 import com.sodo.filemanager.data.SettingsRepository
 import com.sodo.filemanager.data.SortKey
@@ -28,6 +29,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.IOException
 
 data class UiState(
     val currentDir: File = File("/"),
@@ -55,6 +57,9 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
     var trashEntries by mutableStateOf<List<TrashEntry>>(emptyList())
         private set
 
+    var rootGranted by mutableStateOf(false)
+        private set
+
     private val homeDir: File = Environment.getExternalStorageDirectory() ?: File("/")
 
     private val _ui = MutableStateFlow(UiState(currentDir = homeDir))
@@ -66,6 +71,14 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
     init {
         load(homeDir)
         refreshTrash()
+
+        if (prefs.value.rootEnabled) {
+            viewModelScope.launch {
+                val granted = withContext(Dispatchers.IO) { RootShell.request() }
+                rootGranted = granted
+                if (granted) refresh()
+            }
+        }
     }
 
     // ---------------------------------------------------------------- تنقل
@@ -84,11 +97,16 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
             )
         }
         val p = prefs.value
+        val useRoot = rootGranted
         loadJob = viewModelScope.launch {
-            val items = withContext(Dispatchers.IO) {
-                repo.list(dir, p.showHidden, p.sortKey, p.sortAsc)
+            val (items, denied) = withContext(Dispatchers.IO) {
+                val listed = repo.list(dir, p.showHidden, p.sortKey, p.sortAsc, useRoot)
+                listed to (listed.isEmpty() && !dir.canRead())
             }
             _ui.update { it.copy(items = items, isLoading = false) }
+            if (denied && !useRoot) {
+                showMessage("تعذر الوصول — فعّل وضع الروت من الإعدادات")
+            }
         }
     }
 
@@ -99,6 +117,8 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun goHome() = load(homeDir)
+
+    fun goRoot() = load(File("/"))
 
     fun navigate(target: Screen) {
         if (target == Screen.TRASH) refreshTrash()
@@ -164,7 +184,7 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
                 var errors = 0
                 clip.paths.forEach { path ->
                     val src = File(path)
-                    if (!src.exists()) {
+                    if (!src.exists() && !(RootShell.isGranted() && RootShell.exists(src.path))) {
                         errors++
                         return@forEach
                     }
@@ -173,6 +193,16 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
                             ClipMode.COPY -> repo.copyInto(src, dest)
                             ClipMode.CUT -> repo.moveInto(src, dest)
                         }
+                    }.recoverCatching { error ->
+                        if (!RootShell.isGranted()) throw error
+                        if (!RootShell.exists(dest.path)) RootShell.mkdir(dest.path)
+                        val target = uniqueRootChild(dest, src.name)
+                        val ok = when (clip.mode) {
+                            ClipMode.COPY -> RootShell.copy(src.path, target.path)
+                            ClipMode.CUT -> RootShell.move(src.path, target.path)
+                        }
+                        if (!ok) throw IOException("فشلت العملية")
+                        target
                     }.onFailure { errors++ }
                 }
                 errors
@@ -180,6 +210,20 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
             _ui.update { it.copy(clipboard = null) }
             showMessage(if (failures == 0) "تمت العملية بنجاح" else "فشل $failures عنصر")
             refresh()
+        }
+    }
+
+    private fun uniqueRootChild(dir: File, name: String): File {
+        var candidate = File(dir, name)
+        if (!RootShell.exists(candidate.path)) return candidate
+        val base = name.substringBeforeLast('.', name)
+        val ext = name.substringAfterLast('.', "")
+        var i = 1
+        while (true) {
+            val newName = if (ext.isEmpty()) "$base ($i)" else "$base ($i).$ext"
+            candidate = File(dir, newName)
+            if (!RootShell.exists(candidate.path)) return candidate
+            i++
         }
     }
 
@@ -191,7 +235,8 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
             val failures = withContext(Dispatchers.IO) {
                 var errors = 0
                 items.forEach { item ->
-                    runCatching { trashRepo.put(item.file) }.onFailure { errors++ }
+                    runCatching { trashRepo.put(item.file, item.isDirectory) }
+                        .onFailure { errors++ }
                 }
                 errors
             }
@@ -204,7 +249,17 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
 
     fun rename(item: FileItem, newName: String) {
         viewModelScope.launch {
-            val result = withContext(Dispatchers.IO) { runCatching { repo.rename(item.file, newName) } }
+            val result = withContext(Dispatchers.IO) {
+                runCatching { repo.rename(item.file, newName) }.recoverCatching { error ->
+                    if (!RootShell.isGranted()) throw error
+                    val target = File(item.file.parentFile, newName.trim())
+                    if (RootShell.exists(target.path)) throw IOException("يوجد عنصر بهذا الاسم")
+                    if (!RootShell.move(item.file.path, target.path)) {
+                        throw IOException("تعذرت إعادة التسمية")
+                    }
+                    target
+                }
+            }
             showMessage(result.fold(
                 onSuccess = { "تمت إعادة التسمية" },
                 onFailure = { it.message ?: "تعذرت إعادة التسمية" },
@@ -215,8 +270,14 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
 
     fun newFolder(name: String) {
         viewModelScope.launch {
+            val dir = _ui.value.currentDir
             val result = withContext(Dispatchers.IO) {
-                runCatching { repo.createFolder(_ui.value.currentDir, name) }
+                runCatching { repo.createFolder(dir, name) }.recoverCatching { error ->
+                    if (!RootShell.isGranted()) throw error
+                    val target = File(dir, name.trim())
+                    if (!RootShell.mkdir(target.path)) throw IOException("تعذر إنشاء المجلد")
+                    target
+                }
             }
             showMessage(result.fold(
                 onSuccess = { "تم إنشاء المجلد" },
@@ -229,6 +290,10 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
     fun zipSelected() {
         val items = selectedItems()
         if (items.isEmpty()) return
+        if (items.any { !it.file.canRead() }) {
+            showMessage("ضغط ملفات النظام غير مدعوم — انسخها أولًا")
+            return
+        }
         val current = _ui.value.currentDir
         viewModelScope.launch {
             val result = withContext(Dispatchers.IO) {
@@ -255,6 +320,10 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
             showMessage("اختر ملف ZIP واحدًا")
             return
         }
+        if (!item.file.canRead()) {
+            showMessage("فك ضغط ملفات النظام غير مدعوم")
+            return
+        }
         val parent = item.file.parentFile ?: _ui.value.currentDir
         viewModelScope.launch {
             val result = withContext(Dispatchers.IO) {
@@ -269,6 +338,12 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
             _ui.update { it.copy(selected = emptySet()) }
             refresh()
         }
+    }
+
+    /** ينسخ ملفًا محميًا إلى الكاش كي يستطيع تطبيق آخر فتحه. */
+    suspend fun copyToCache(item: FileItem): File? = withContext(Dispatchers.IO) {
+        if (!RootShell.isGranted()) return@withContext null
+        RootShell.copyToCache(item.file, getApplication<Application>().cacheDir)
     }
 
     // ---------------------------------------------------------------- بحث
@@ -318,6 +393,24 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
     fun setDarkTheme(value: Boolean?) = settings.update { it.copy(darkTheme = value) }
 
     fun setSeedColor(color: Long) = settings.update { it.copy(seedColor = color) }
+
+    fun setRootEnabled(enabled: Boolean) {
+        if (!enabled) {
+            RootShell.reset()
+            rootGranted = false
+            settings.update { it.copy(rootEnabled = false) }
+            showMessage("تم تعطيل وضع الروت")
+            return
+        }
+
+        viewModelScope.launch {
+            val granted = withContext(Dispatchers.IO) { RootShell.request() }
+            rootGranted = granted
+            settings.update { it.copy(rootEnabled = granted) }
+            showMessage(if (granted) "تم منح صلاحية الروت" else "لم تُمنح صلاحية الروت")
+            refresh()
+        }
+    }
 
     // ---------------------------------------------------------------- السلة
 

@@ -1,14 +1,18 @@
 package com.sodo.filemanager.ui.theme
 
+import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.dynamicDarkColorScheme
+import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.platform.LocalContext
 
-/** ألوان التمييز المتاحة في الإعدادات. */
+/** ألوان التمييز الثابتة المتاحة في الإعدادات. */
 val SeedColors: List<Pair<String, Long>> = listOf(
     "بنفسجي" to 0xFF6750A4L,
     "أزرق" to 0xFF0061A4L,
@@ -18,18 +22,29 @@ val SeedColors: List<Pair<String, Long>> = listOf(
     "فيروزي" to 0xFF006A6AL,
 )
 
+/**
+ * seed = 0 يعني Material You الديناميكي على أندرويد 12+،
+ * وإلا يُستخدم لون ARGB ثابت.
+ */
 @Composable
 fun SodoTheme(
     darkTheme: Boolean? = null,
-    seed: Long = 0xFF6750A4L,
+    seed: Long = 0L,
     content: @Composable () -> Unit,
 ) {
+    val context = LocalContext.current
     val isDark = darkTheme ?: isSystemInDarkTheme()
-    val seedColor = Color(seed)
-    MaterialTheme(
-        colorScheme = if (isDark) darkScheme(seedColor) else lightScheme(seedColor),
-        content = content,
-    )
+    val fallback = if (seed == 0L) 0xFF6750A4L else seed
+
+    val scheme = when {
+        seed == 0L && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S ->
+            if (isDark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+
+        isDark -> darkScheme(Color(fallback))
+        else -> lightScheme(Color(fallback))
+    }
+
+    MaterialTheme(colorScheme = scheme, content = content)
 }
 
 private fun lightScheme(seed: Color) = lightColorScheme(

@@ -1,6 +1,11 @@
 package com.sodo.filemanager.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -48,9 +53,11 @@ import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Sort
+import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Unarchive
 import androidx.compose.material.icons.filled.ViewList
 import androidx.compose.material.icons.filled.Visibility
@@ -80,12 +87,15 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.hapticfeedback.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -103,15 +113,17 @@ import com.sodo.filemanager.ui.iconTint
 import com.sodo.filemanager.ui.mimeTypeOf
 import com.sodo.filemanager.ui.openFile
 import com.sodo.filemanager.ui.shareFile
+import kotlinx.coroutines.launch
 import java.io.File
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun BrowserScreen(vm: FileManagerViewModel) {
     val ui by vm.ui.collectAsState()
     val prefs by vm.prefs.collectAsState()
     val context = LocalContext.current
     val snackbar = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
 
     var searchActive by rememberSaveable { mutableStateOf(false) }
     var sortMenu by remember { mutableStateOf(false) }
@@ -147,7 +159,15 @@ fun BrowserScreen(vm: FileManagerViewModel) {
         when {
             ui.selected.isNotEmpty() -> vm.toggleSelection(item.path)
             item.isDirectory -> vm.load(item.file)
-            else -> openFile(context, item.file)?.let(vm::showMessage)
+            item.file.canRead() -> openFile(context, item.file)?.let(vm::showMessage)
+            else -> scope.launch {
+                val cached = vm.copyToCache(item)
+                if (cached == null) {
+                    vm.showMessage("يتطلب فتح هذا الملف صلاحية الروت")
+                } else {
+                    openFile(context, cached)?.let(vm::showMessage)
+                }
+            }
         }
     }
     val onItemLongClick: (FileItem) -> Unit = { item -> vm.toggleSelection(item.path) }
@@ -293,6 +313,16 @@ fun BrowserScreen(vm: FileManagerViewModel) {
                             }
                         },
                         actions = {
+                            if (vm.rootGranted) {
+                                Icon(
+                                    imageVector = Icons.Default.Security,
+                                    contentDescription = "وضع الروت مفعّل",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier
+                                        .padding(horizontal = 2.dp)
+                                        .size(20.dp),
+                                )
+                            }
                             IconButton(onClick = { searchActive = true }) {
                                 Icon(Icons.Default.Search, contentDescription = "بحث")
                             }
@@ -402,6 +432,22 @@ fun BrowserScreen(vm: FileManagerViewModel) {
                                         },
                                     )
                                     DropdownMenuItem(
+                                        text = { Text("جذر النظام /") },
+                                        leadingIcon = { Icon(Icons.Default.Storage, null) },
+                                        onClick = {
+                                            moreMenu = false
+                                            vm.goRoot()
+                                        },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("بيانات النظام /data") },
+                                        leadingIcon = { Icon(Icons.Default.FolderOpen, null) },
+                                        onClick = {
+                                            moreMenu = false
+                                            vm.load(File("/data"))
+                                        },
+                                    )
+                                    DropdownMenuItem(
                                         text = { Text("سلة المحذوفات") },
                                         leadingIcon = { Icon(Icons.Default.DeleteSweep, null) },
                                         onClick = {
@@ -426,11 +472,15 @@ fun BrowserScreen(vm: FileManagerViewModel) {
         },
         floatingActionButton = {
             val clip = ui.clipboard
-            if (clip != null && ui.selected.isEmpty()) {
+            AnimatedVisibility(
+                visible = clip != null && ui.selected.isEmpty(),
+                enter = fadeIn() + scaleIn(),
+                exit = fadeOut() + scaleOut(),
+            ) {
                 ExtendedFloatingActionButton(
                     onClick = { vm.paste() },
                     icon = { Icon(Icons.Default.ContentPaste, null) },
-                    text = { Text(if (clip.mode == ClipMode.CUT) "نقل هنا" else "لصق هنا") },
+                    text = { Text(if (clip?.mode == ClipMode.CUT) "نقل هنا" else "لصق هنا") },
                 )
             }
         },
@@ -477,6 +527,7 @@ fun BrowserScreen(vm: FileManagerViewModel) {
                     ) {
                         gridItems(items = shown, key = { it.path }) { item ->
                             FileTile(
+                                modifier = Modifier.animateItem(),
                                 item = item,
                                 selected = item.path in ui.selected,
                                 onClick = { onItemClick(item) },
@@ -493,6 +544,7 @@ fun BrowserScreen(vm: FileManagerViewModel) {
                     ) {
                         listItems(items = shown, key = { it.path }) { item ->
                             FileRow(
+                                modifier = Modifier.animateItem(),
                                 item = item,
                                 selected = item.path in ui.selected,
                                 onClick = { onItemClick(item) },
@@ -628,15 +680,23 @@ private fun EmptyState(searching: Boolean) {
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun FileTile(
+    modifier: Modifier = Modifier,
     item: FileItem,
     selected: Boolean,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
 ) {
+    val haptics = LocalHapticFeedback.current
     Surface(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
-            .combinedClickable(onClick = onClick, onLongClick = onLongClick),
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = {
+                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    onLongClick()
+                },
+            ),
         shape = RoundedCornerShape(14.dp),
         color = if (selected) MaterialTheme.colorScheme.secondaryContainer
         else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
@@ -669,19 +729,27 @@ private fun FileTile(
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun FileRow(
+    modifier: Modifier = Modifier,
     item: FileItem,
     selected: Boolean,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
 ) {
     val context = LocalContext.current
+    val haptics = LocalHapticFeedback.current
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .background(
                 if (selected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent
             )
-            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = {
+                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    onLongClick()
+                },
+            )
             .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

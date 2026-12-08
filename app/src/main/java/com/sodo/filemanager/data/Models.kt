@@ -40,7 +40,10 @@ data class AppPrefs(
     val sortAsc: Boolean = true,
     /** null = اتبع النظام، false = فاتح، true = داكن */
     val darkTheme: Boolean? = null,
-    val seedColor: Long = 0xFF6750A4L,
+    /** 0 = Material You الديناميكي، وإلا لون ARGB */
+    val seedColor: Long = 0L,
+    /** وضع الروت الاختياري */
+    val rootEnabled: Boolean = false,
 )
 
 enum class Screen { BROWSER, TRASH, SETTINGS }
